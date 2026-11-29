@@ -306,6 +306,14 @@ public class PrEPVisitsUtil extends VisitUtils {
 
     /** Includes the saved first-Screening outcome only for an exact local visit selection. */
     public static String getPrEPVisitStatus(Visit lastVisit, VisitRepository repository) {
+        return getPrEPVisitStatus(lastVisit, repository, false);
+    }
+
+    public static boolean isPrEPDraftComplete(Visit draft, VisitRepository repository) {
+        return Complete.equals(getPrEPVisitStatus(draft, repository, true));
+    }
+
+    private static String getPrEPVisitStatus(Visit lastVisit, VisitRepository repository, boolean draft) {
         HashMap<String, Boolean> completionObject = new HashMap<>();
         try {
             JSONObject jsonObject = new JSONObject(lastVisit.getJson());
@@ -313,7 +321,8 @@ public class PrEPVisitsUtil extends VisitUtils {
 
             completionObject.put("is-visit_type-done", computeCompletionStatus(obs, "place"));
             completionObject.put("is-prep_screening-done", PrEPDiabetesScreening.hasDedicatedEvidence(lastVisit)
-                    ? PrEPDiabetesScreening.readSubmitted(repository, lastVisit) != null
+                    ? (draft ? PrEPDiabetesScreening.readDraft(repository, lastVisit)
+                            : PrEPDiabetesScreening.readSubmitted(repository, lastVisit)) != null
                     : computeCompletionStatus(obs, "diabetes"));
             boolean condomCompletion = usesCondomCompletion(jsonObject);
             PrEPInitialScreeningDisposition screening = repository != null && condomCompletion

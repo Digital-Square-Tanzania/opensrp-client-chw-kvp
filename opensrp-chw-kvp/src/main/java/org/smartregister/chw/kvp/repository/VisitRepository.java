@@ -123,7 +123,13 @@ public class VisitRepository extends BaseRepository {
         private final String visitId;
         private final String formSubmissionId;
 
-        private PrEPVisitDay(PrEPVisitStatus status, String visitId, String formSubmissionId) {
+        private final long savedAt;
+        private final boolean processed;
+
+        private PrEPVisitDay(PrEPVisitStatus status, String visitId, String formSubmissionId, long savedAt,
+                             boolean processed) {
+            this.savedAt = savedAt;
+            this.processed = processed;
             this.status = status;
             this.visitId = visitId;
             this.formSubmissionId = formSubmissionId;
@@ -139,6 +145,10 @@ public class VisitRepository extends BaseRepository {
 
         public String getFormSubmissionId() {
             return formSubmissionId;
+        }
+
+        public boolean isProcessed() {
+            return processed;
         }
     }
 
@@ -172,52 +182,105 @@ public class VisitRepository extends BaseRepository {
         LocalDate day = new LocalDate(now.getTime(), zone);
         String from = Long.toString(day.toDateTimeAtStartOfDay(zone).getMillis());
         String to = Long.toString(day.plusDays(1).toDateTimeAtStartOfDay(zone).getMillis());
+        String submitted = hasStateTable ? "s." + PREP_SUBMITTED : "NULL";
+        String query = prEPVisitDayQuery(hasStateTable)
+                + " AND clinic_time >= CAST(? AS INTEGER) AND clinic_time < CAST(? AS INTEGER)"
+                + " ORDER BY CASE WHEN " + submitted + " = 1 THEN 0 WHEN " + submitted
+                + " = " + PREP_RETAINED_PROCESSED + " OR (" + submitted + " IS NULL AND v."
+                + PROCESSED + " = 1) THEN 1 WHEN " + submitted + " = 0 THEN 2 ELSE 3 END,"
+                + " clinic_time DESC, v.rowid DESC LIMIT 1";
+        try (Cursor cursor = database.rawQuery(query,
+                new String[]{baseEntityId, Constants.EVENT_TYPE.PrEP_FOLLOWUP_VISIT, from, to})) {
+            return cursor.moveToFirst() ? prEPVisitDay(cursor)
+                    : new PrEPVisitDay(PrEPVisitStatus.NO_VISIT, null, null, 0, false);
+        }
+    }
+
+    /**
+     * Earlier local visits that can still own a profile action. Include processed rows
+     * so the caller can check exact local projection receipts. Only explicitly saved drafts carry across days.
+     */
+    public List<PrEPVisitDay> getEarlierPrEPVisitDays(String clientId, Date now, TimeZone deviceTimeZone) {
+        SQLiteDatabase database = getReadableDatabase();
+        boolean hasStateTable = hasPrEPVisitStateTable(database);
+        DateTimeZone zone = DateTimeZone.forTimeZone(deviceTimeZone);
+        long today = new LocalDate(now.getTime(), zone).toDateTimeAtStartOfDay(zone).getMillis();
+        String carried = hasStateTable ? "s." + PREP_SUBMITTED + " IN (0, 1, " + PREP_RETAINED_PROCESSED + ") OR " : "";
+        String query = prEPVisitDayQuery(hasStateTable)
+                + " AND clinic_time > 0 AND clinic_time < CAST(? AS INTEGER)"
+                + " AND (" + carried + "v." + PROCESSED + " = 1)"
+                + " ORDER BY clinic_time, v.rowid";
+        List<PrEPVisitDay> visits = new ArrayList<>();
+        try (Cursor cursor = database.rawQuery(query,
+                new String[]{clientId, Constants.EVENT_TYPE.PrEP_FOLLOWUP_VISIT, Long.toString(today)})) {
+            while (cursor.moveToNext()) {
+                visits.add(prEPVisitDay(cursor));
+            }
+        }
+        return visits;
+    }
+
+    private String prEPVisitDayQuery(boolean hasStateTable) {
         String savedAt = hasStateTable ? "COALESCE(s." + PREP_SAVED_AT + ", v." + VISIT_DATE + ")"
                 : "v." + VISIT_DATE;
         String submitted = hasStateTable ? "s." + PREP_SUBMITTED : "NULL";
         String join = hasStateTable ? " LEFT JOIN " + PREP_VISIT_STATE + " s ON s." + VISIT_ID
                 + " = v." + VISIT_ID : "";
-        String query = "SELECT v." + VISIT_ID + ", v." + FORM_SUBMISSION_ID + ", v." + PROCESSED
-                + ", " + submitted + " FROM " + VISIT_TABLE + " v" + join
-                + " WHERE v." + BASE_ENTITY_ID + " = ? AND v." + VISIT_TYPE + " = ?"
-                + " AND CAST(" + savedAt + " AS INTEGER) >= CAST(? AS INTEGER)"
-                + " AND CAST(" + savedAt + " AS INTEGER) < CAST(? AS INTEGER)"
-                + " ORDER BY CASE WHEN " + submitted + " = 1 THEN 0 WHEN " + submitted
-                + " = " + PREP_RETAINED_PROCESSED + " OR (" + submitted + " IS NULL AND v."
-                + PROCESSED + " = 1) THEN 1 WHEN " + submitted + " = 0 THEN 2 ELSE 3 END,"
-                + " CAST(" + savedAt + " AS INTEGER) DESC, v.rowid DESC LIMIT 1";
-        try (Cursor cursor = database.rawQuery(query,
-                new String[]{baseEntityId, Constants.EVENT_TYPE.PrEP_FOLLOWUP_VISIT, from, to})) {
-            if (!cursor.moveToFirst()) {
-                return new PrEPVisitDay(PrEPVisitStatus.NO_VISIT, null, null);
-            }
-            PrEPVisitStatus status;
-            if (cursor.isNull(3)) {
-                status = cursor.getInt(2) == 1
-                        ? PrEPVisitStatus.RETAINED_PROCESSED : PrEPVisitStatus.RETAINED_UNPROCESSED;
-            } else {
-                switch (cursor.getInt(3)) {
-                    case 1:
-                        status = PrEPVisitStatus.SUBMITTED;
-                        break;
-                    case PREP_RETAINED_PROCESSED:
-                        status = PrEPVisitStatus.RETAINED_PROCESSED;
-                        break;
-                    default:
-                        status = PrEPVisitStatus.DRAFT;
-                }
-            }
-            return new PrEPVisitDay(status, cursor.getString(0), cursor.getString(1));
+        return "SELECT v." + VISIT_ID + ", v." + FORM_SUBMISSION_ID + ", v." + PROCESSED
+                + ", " + submitted + ", CAST(" + savedAt + " AS INTEGER) AS clinic_time FROM "
+                + VISIT_TABLE + " v" + join
+                + " WHERE v." + BASE_ENTITY_ID + " = ? AND v." + VISIT_TYPE + " = ?";
+    }
+
+    private PrEPVisitDay prEPVisitDay(Cursor cursor) {
+        PrEPVisitStatus status = cursor.getInt(2) == 1
+                ? PrEPVisitStatus.RETAINED_PROCESSED : PrEPVisitStatus.RETAINED_UNPROCESSED;
+        if (!cursor.isNull(3)) {
+            int submitted = cursor.getInt(3);
+            status = submitted == 1 ? PrEPVisitStatus.SUBMITTED
+                    : submitted == PREP_RETAINED_PROCESSED ? PrEPVisitStatus.RETAINED_PROCESSED
+                    : PrEPVisitStatus.DRAFT;
         }
+        return new PrEPVisitDay(status, cursor.getString(0), cursor.getString(1), cursor.getLong(4),
+                cursor.getInt(2) == 1);
     }
 
     public Visit getPrEPDraft(String clientId, String visitId, String submissionId, Date now, TimeZone zone) {
-        PrEPVisitDay day = getPrEPVisitDay(clientId, now, zone);
-        if (!matchesPrEPDraft(day, visitId, submissionId)) {
+        SQLiteDatabase database = getReadableDatabase();
+        if (readSelectedPrEPDraft(database, clientId, visitId, submissionId, now, zone,
+                hasPrEPVisitStateTable(database)) == null) {
             return null;
         }
         Visit visit = getPrEPVisit(clientId, visitId, submissionId);
         return visit == null || visit.getProcessed() ? null : visit;
+    }
+
+    private PrEPVisitDay readSelectedPrEPDraft(SQLiteDatabase database, String clientId, String visitId,
+                                               String submissionId, Date now, TimeZone zone, boolean hasStateTable) {
+        PrEPVisitDay today = readPrEPVisitDay(database, clientId, now, zone, hasStateTable);
+        if (matchesPrEPDraft(today, visitId, submissionId)) {
+            return today;
+        }
+        if (hasStateTable && StringUtils.isNoneBlank(visitId, submissionId)) {
+            String query = prEPVisitDayQuery(true) + " AND v." + VISIT_ID + " = ? AND v." + FORM_SUBMISSION_ID
+                    + " = ? AND v." + PROCESSED + " = 0 AND s." + PREP_SUBMITTED + " = 0";
+            try (Cursor cursor = database.rawQuery(query,
+                    new String[]{clientId, Constants.EVENT_TYPE.PrEP_FOLLOWUP_VISIT, visitId, submissionId})) {
+                if (cursor.moveToFirst()) {
+                    long savedAt = cursor.getLong(4);
+                    DateTimeZone dateZone = DateTimeZone.forTimeZone(zone);
+                    long todayStart = new LocalDate(now.getTime(), dateZone)
+                            .toDateTimeAtStartOfDay(dateZone).getMillis();
+                    if (savedAt > 0 && savedAt < todayStart) {
+                        PrEPVisitDay day = readPrEPVisitDay(database, clientId, new Date(savedAt), zone, true);
+                        if (matchesPrEPDraft(day, visitId, submissionId)) {
+                            return day;
+                        }
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     public Visit getPrEPVisit(String clientId, String visitId, String submissionId) {
@@ -264,6 +327,7 @@ public class VisitRepository extends BaseRepository {
             database.execSQL(CREATE_PREP_VISIT_STATE_TABLE);
             PrEPVisitDay day = readPrEPVisitDay(database, visit.getBaseEntityId(), savedAt,
                     deviceTimeZone, true);
+            long stateTime = savedAt.getTime();
             if (!replacing) {
                 try (Cursor cursor = database.query(VISIT_TABLE, new String[]{VISIT_ID}, VISIT_ID + " = ?",
                         new String[]{visit.getVisitId()}, null, null, null, "1")) {
@@ -273,18 +337,25 @@ public class VisitRepository extends BaseRepository {
                 }
             } else {
                 Visit current = getVisitByVisitId(database, visit.getVisitId());
-                if (!matchesPrEPDraft(day, visit.getVisitId(), previousSubmissionId)
+                PrEPVisitDay draft = matchesPrEPDraft(day, visit.getVisitId(), previousSubmissionId) ? day
+                        : readSelectedPrEPDraft(database, visit.getBaseEntityId(), visit.getVisitId(),
+                                previousSubmissionId, savedAt, deviceTimeZone, true);
+                if (draft == null
                         || current == null || current.getProcessed()
                         || !visit.getBaseEntityId().equals(current.getBaseEntityId())
                         || !visit.getVisitType().equals(current.getVisitType())
                         || !Objects.equals(previousSubmissionId, current.getFormSubmissionId())) {
-                    throw new IllegalStateException("The same-day PrEP draft changed");
+                    throw new IllegalStateException("The selected PrEP draft changed");
+                }
+                if (draft != day) {
+                    // Keep a carried draft on its original clinic day when saving or submitting it.
+                    stateTime = draft.savedAt;
                 }
                 deletePrEPVisitForReplacement(database, visit.getVisitId(), previousSubmissionId);
             }
 
             insertPrEPVisit(database, visit);
-            ContentValues state = createPrEPState(visit, savedAt, write == PrEPVisitWrite.SUBMIT ? 1 : 0);
+            ContentValues state = createPrEPState(visit, new Date(stateTime), write == PrEPVisitWrite.SUBMIT ? 1 : 0);
             if (database.replaceOrThrow(PREP_VISIT_STATE, null, state) == -1) {
                 throw new IllegalStateException("Could not write PrEP visit state");
             }
