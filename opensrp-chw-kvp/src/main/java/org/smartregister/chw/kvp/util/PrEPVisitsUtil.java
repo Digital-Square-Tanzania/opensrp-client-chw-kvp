@@ -62,6 +62,11 @@ public class PrEPVisitsUtil extends VisitUtils {
         void record(SQLiteDatabase database, Visit visit, List<Event> orderedEvents);
 
         List<String> unfinished(SQLiteDatabase database);
+
+        /** Facility can bind a creatinine companion to an existing exact specimen before enqueue. */
+        default Event prepareCreatinineCompanion(SQLiteDatabase db, Visit visit, Event companion) {
+            return companion;
+        }
     }
 
     public static void setProcessingReceipt(ProcessingReceipt receipt) {
@@ -120,7 +125,7 @@ public class PrEPVisitsUtil extends VisitUtils {
             if (!linkedHcv) {
                 enqueueTestResult(database, current, primaryId, HCV, "tested_hcv", "hcv_results", queue);
             }
-            enqueueTestResult(database, current, primaryId, CRCL, "tested_crcl", "crcl_results", queue);
+            enqueueTestResult(database, current, primaryId, CRCL, "tested_crcl", "crcl_results", queue, receipt);
             if (shouldCreateCloseVisitEvent(current)) {
                 Event closure = GSON.fromJson(current.getJson(), Event.class);
                 closure.setFormSubmissionId(derivedSubmissionId(primaryId, CLOSURE));
@@ -157,6 +162,12 @@ public class PrEPVisitsUtil extends VisitUtils {
 
     private static void enqueueTestResult(SQLiteDatabase database, Visit visit, String primaryId, String type,
                                           String testedField, String resultField, EventWriter writer) throws Exception {
+        enqueueTestResult(database, visit, primaryId, type, testedField, resultField, writer, null);
+    }
+
+    private static void enqueueTestResult(SQLiteDatabase database, Visit visit, String primaryId, String type,
+                                          String testedField, String resultField, EventWriter writer,
+                                          ProcessingReceipt receipt) throws Exception {
         if ("yes".equals(getHepTesting(visit, testedField))) {
             PrEPHepatitisSpecimens.LocalResult local = CRCL.equals(type)
                     ? null : PrEPHepatitisSpecimens.forProcessing(database, visit, type);
@@ -165,7 +176,10 @@ public class PrEPVisitsUtil extends VisitUtils {
             Event result = generateHepAndCrclTestResultsRegistrationEvent(
                     PrEPHepatitisSpecimens.rowId(visit.getVisitId(), type), visit.getBaseEntityId(), type, answer, date);
             result.setFormSubmissionId(derivedSubmissionId(primaryId, type));
-            writer.write(result);
+            Event companion = receipt == null ? result : receipt.prepareCreatinineCompanion(database, visit, result);
+            if (companion != null) {
+                writer.write(companion);
+            }
         }
     }
 
