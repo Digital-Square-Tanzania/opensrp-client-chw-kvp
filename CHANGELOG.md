@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## Unreleased
 
+- Prepare exact creatinine companion processing for the Kituoni PrEP combined delivery (UCSW-366). Version `2.0.8-KITUONI-UCSW-366-COMBINED-SNAPSHOT`.
+
 ### Fixed
 
 - Serialize manual and scheduled MARP processing by visit and submission, preserve staging on a failed event write, assign stable Biomedical follow-up IDs and expose exact local service projection evidence. Set the Kituoni library version to `2.0.5-KITUONI-UCSW-200-VISIT-23-SNAPSHOT` and version code to 20 (UCSW-200).
