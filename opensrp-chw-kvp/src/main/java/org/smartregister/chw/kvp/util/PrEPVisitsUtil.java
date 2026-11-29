@@ -63,6 +63,10 @@ public class PrEPVisitsUtil extends VisitUtils {
 
         List<String> unfinished(SQLiteDatabase database);
 
+        default boolean hasCreatinineTransition(Visit visit) {
+            return false;
+        }
+
         /** Facility can bind a creatinine companion to an existing exact specimen before enqueue. */
         default Event prepareCreatinineCompanion(SQLiteDatabase db, Visit visit, Event companion) {
             return companion;
@@ -168,10 +172,11 @@ public class PrEPVisitsUtil extends VisitUtils {
     private static void enqueueTestResult(SQLiteDatabase database, Visit visit, String primaryId, String type,
                                           String testedField, String resultField, EventWriter writer,
                                           ProcessingReceipt receipt) throws Exception {
-        if ("yes".equals(getHepTesting(visit, testedField))) {
+        boolean tested = "yes".equals(getHepTesting(visit, testedField));
+        if (tested || CRCL.equals(type) && receipt != null && receipt.hasCreatinineTransition(visit)) {
             PrEPHepatitisSpecimens.LocalResult local = CRCL.equals(type)
                     ? null : PrEPHepatitisSpecimens.forProcessing(database, visit, type);
-            String answer = local != null ? local.result : getHepTesting(visit, resultField);
+            String answer = local != null ? local.result : tested ? getHepTesting(visit, resultField) : null;
             Date date = local != null ? local.specimenDate() : visit.getDate();
             Event result = generateHepAndCrclTestResultsRegistrationEvent(
                     PrEPHepatitisSpecimens.rowId(visit.getVisitId(), type), visit.getBaseEntityId(), type, answer, date);
