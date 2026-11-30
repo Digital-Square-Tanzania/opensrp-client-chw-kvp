@@ -297,8 +297,8 @@ public class VisitRepository extends BaseRepository {
 
     /**
      * Atomically stores a PrEP visit, its details and its explicit save action.
-     * Use the action timestamp for the day, independently of the event date. A
-     * same-day draft replacement reuses its visit ID and current submission ID.
+     * Use the action timestamp for the day, independently of the event date.
+     * Replacing a draft keeps its visit ID and changes its submission ID.
      */
     public void savePrEPVisit(Visit visit, boolean replacing, String previousSubmissionId, PrEPVisitWrite write,
                              Date savedAt, TimeZone deviceTimeZone, BooleanSupplier eligible) {
@@ -334,6 +334,12 @@ public class VisitRepository extends BaseRepository {
                     if (day.status != PrEPVisitStatus.NO_VISIT || cursor.moveToFirst()) {
                         throw new IllegalStateException("A new PrEP visit cannot replace an existing visit");
                     }
+                }
+                // Form conversion builds the row after the ordinary save action starts.
+                // Keep the first lock within the visit's lifetime without moving the service instant.
+                if (stateTime > 0 && savedAt.before(visit.getCreatedAt())
+                        && !visit.getUpdatedAt().before(visit.getCreatedAt())) {
+                    visit.setCreatedAt(new Date(stateTime));
                 }
             } else {
                 Visit current = getVisitByVisitId(database, visit.getVisitId());

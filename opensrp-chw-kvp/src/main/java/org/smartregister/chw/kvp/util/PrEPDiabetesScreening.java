@@ -8,6 +8,8 @@ import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 
 import org.apache.commons.lang3.StringUtils;
+import org.joda.time.DateTime;
+import org.joda.time.DateTimeZone;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -52,7 +54,10 @@ public final class PrEPDiabetesScreening {
             + " AND s.submitted = CAST(? AS INTEGER)"
             + " AND typeof(s.saved_at) = 'integer' AND typeof(v.created_at) = 'integer'"
             + " AND typeof(v.updated_at) = 'integer' AND v.created_at > 0"
-            + " AND s.saved_at BETWEEN v.created_at AND v.updated_at"
+            + " AND v.created_at <= v.updated_at AND s.saved_at > 0 AND s.saved_at <= v.updated_at"
+            + " AND (s.saved_at >= v.created_at OR (CAST(v.visit_date AS TEXT) = ?"
+            + " AND s.saved_at <= CAST(v.visit_date AS INTEGER) AND CAST(v.visit_date AS INTEGER) <= v.created_at"
+            + " AND s.saved_at / 1000 = v.created_at / 1000))"
             + " AND (? = '' OR v.updated_at < CAST(? AS INTEGER))"
             + " AND d.visit_key COLLATE NOCASE IN ('" + String.join("','", FIELDS) + "', '" + LEGACY + "', '" + GLUCOSE + "')"
             + " AND NOT EXISTS (SELECT 1 FROM " + VisitRepository.VISIT_TABLE + " other"
@@ -168,7 +173,7 @@ public final class PrEPDiabetesScreening {
             }
             String[] args = {cutoff, cutoff, visit.getBaseEntityId(), visit.getVisitId(), visit.getFormSubmissionId(),
                     PrEP_FOLLOWUP_VISIT, visit.getJson(), pending, processed ? "1" : "0", submitted ? "1" : "0",
-                    cutoff, cutoff};
+                    originalServiceInstant(visit, event, pending, processed), cutoff, cutoff};
             try (Cursor rows = repository.getReadableDatabase().rawQuery(SELECT_DETAILS, args)) {
                 while (rows.moveToNext()) {
                     String field = rows.getString(0);
@@ -184,6 +189,21 @@ public final class PrEPDiabetesScreening {
         } catch (JSONException | RuntimeException e) {
             return null;
         }
+    }
+
+    private static String originalServiceInstant(Visit visit, JSONObject event, String pending, boolean processed)
+            throws JSONException {
+        if (visit.getDate() == null) {
+            return "";
+        }
+        // Older first writes sampled the lock before creating the event and then the visit row.
+        // Accept this ordering only within the original UTC second and when the exact event
+        // snapshots corroborate the stored service instant between the two timestamps.
+        long service = visit.getDate().getTime();
+        String wireInstant = new DateTime(service, DateTimeZone.UTC).toString("yyyy-MM-dd'T'HH:mm:ss.SSSZZ");
+        return wireInstant.equals(event.opt("eventDate"))
+                && (processed || wireInstant.equals(new JSONObject(pending).opt("eventDate")))
+                ? Long.toString(service) : "";
     }
 
     private static boolean sameSnapshot(JsonObject saved, String pending) {
