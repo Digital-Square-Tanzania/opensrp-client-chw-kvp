@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## Unreleased
 
+- Allow Facility to supply Biomedical completion rules for both manual and scheduled processing. Keep existing rules for consumers without a policy (UCSW-407). Version `2.0.9-KITUONI-UCSW-407-BIOMEDICAL-SNAPSHOT`.
+
 - Keep a new PrEP lock within the visit timestamps and verify the exact saved service instant for existing drafts with the earlier first-save timestamp (UCSW-401). Version `2.0.8-KITUONI-UCSW-401-DIABETES-TIMESTAMPS-SNAPSHOT`.
 
 - Read and retain the exact PrEP draft across clinic days and check draft completion before Submit (UCSW-401). Version `2.0.8-KITUONI-UCSW-401-PROFILE-SNAPSHOT`.

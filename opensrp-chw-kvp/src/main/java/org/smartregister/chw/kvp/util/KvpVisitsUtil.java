@@ -64,7 +64,7 @@ public class KvpVisitsUtil extends VisitUtils {
 
         String type = visit.getVisitType();
         if (Constants.EVENT_TYPE.KVP_BIO_MEDICAL_SERVICE_VISIT.equalsIgnoreCase(type)) {
-            return Complete.equals(getBioMedicalStatus(visit));
+            return isBiomedicalComplete(visit);
         }
         if (Constants.EVENT_TYPE.KVP_BEHAVIORAL_SERVICE_VISIT.equalsIgnoreCase(type)) {
             return Complete.equals(getBehavioralServiceStatus(visit));
@@ -166,15 +166,21 @@ public class KvpVisitsUtil extends VisitUtils {
 
     public static String getBioMedicalStatus(Visit lastVisit) {
         HashMap<String, Boolean> completionObject = new HashMap<>();
+        KvpLibrary.BiomedicalCompletion policy = KvpLibrary.getBiomedicalCompletion();
         String gender = getKvpMemberGender(lastVisit.getBaseEntityId());
         try {
             JSONObject jsonObject = new JSONObject(lastVisit.getJson());
             JSONArray obs = jsonObject.getJSONArray("obs");
 
-            completionObject.put("is-client_status-done", computeCompletionStatus(obs, "client_status"));
-            completionObject.put("is-condom_provision-done", computeCompletionStatus(obs, "condoms_given"));
-            completionObject.put("is-hts-done", computeCompletionStatus(obs, "tested_hiv"));
-            completionObject.put("is-hepatitis-done", computeCompletionStatus(obs, "hep_b_testing"));
+            if (policy == null) {
+                completionObject.put("is-client_status-done", computeCompletionStatus(obs, "client_status"));
+                completionObject.put("is-condom_provision-done", computeCompletionStatus(obs, "condoms_given"));
+                completionObject.put("is-hts-done", computeCompletionStatus(obs, "tested_hiv"));
+                completionObject.put("is-hepatitis-done", computeCompletionStatus(obs, "hep_b_testing"));
+                completionObject.put("is-tb_screening-done", computeCompletionStatus(obs, "tb_screening"));
+            } else {
+                completionObject.put("is-biomedical-services-done", policy.isComplete(lastVisit, gender, obs));
+            }
             completionObject.put("is-family_planning-done", computeCompletionStatus(obs, "family_planning_service"));
 
             //TODO add check to see if this action was shown
@@ -187,8 +193,6 @@ public class KvpVisitsUtil extends VisitUtils {
             } else {
                 completionObject.put(CERVICAL_SCREENING_DONE, computeCompletionStatus(obs, "cervical_cancer_screening"));
             }
-            completionObject.put("is-tb_screening-done", computeCompletionStatus(obs, "tb_screening"));
-
             if (!completionObject.get("is-family_planning-done")
                     && KvpLibrary.getInstance().isFamilyPlanningExempt(lastVisit, gender)) {
                 completionObject.remove("is-family_planning-done");
@@ -199,8 +203,28 @@ public class KvpVisitsUtil extends VisitUtils {
             }
         } catch (Exception e) {
             Timber.e(e);
+            if (policy != null) {
+                return Pending;
+            }
         }
         return getActionStatus(completionObject);
+    }
+
+    public static boolean isBiomedicalComplete(Visit visit) {
+        if (!Complete.equals(getBioMedicalStatus(visit))) {
+            return false;
+        }
+        KvpLibrary.BiomedicalCompletion policy = KvpLibrary.getBiomedicalCompletion();
+        if (policy == null || visit.getJson().equals(visit.getPreProcessedJson())) {
+            return true;
+        }
+        try {
+            JSONArray staged = new JSONObject(visit.getPreProcessedJson()).getJSONArray("obs");
+            return policy.isComplete(visit, getKvpMemberGender(visit.getBaseEntityId()), staged);
+        } catch (Exception e) {
+            Timber.e(e);
+            return false;
+        }
     }
 
     public static String getHivStatus(Visit lastVisit) {
@@ -319,7 +343,9 @@ public class KvpVisitsUtil extends VisitUtils {
             processVisits(Collections.singletonList(visit), library.visitRepository(),
                     library.visitDetailsRepository());
         } else if (MarpVisitProcessing.enqueue(library.visitRepository(), visit, UUID.randomUUID().toString(),
-                current -> true, KvpVisitsUtil::addMarpEvent)) {
+                current -> KvpLibrary.getBiomedicalCompletion() == null
+                        || !Constants.EVENT_TYPE.KVP_BIO_MEDICAL_SERVICE_VISIT.equalsIgnoreCase(current.getVisitType())
+                        || isBiomedicalComplete(current), KvpVisitsUtil::addMarpEvent)) {
             processLocalQueue();
         }
     }
