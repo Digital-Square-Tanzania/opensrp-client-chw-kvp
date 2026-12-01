@@ -24,6 +24,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.TimeZone;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 
 import timber.log.Timber;
 
@@ -307,7 +308,18 @@ public class VisitRepository extends BaseRepository {
 
     public void savePrEPVisit(Visit visit, boolean replacing, String previousSubmissionId, PrEPVisitWrite write,
                              Date savedAt, TimeZone deviceTimeZone, BooleanSupplier eligible, boolean screeningCardSave) {
+        savePrEPVisit(visit, replacing, previousSubmissionId, write, savedAt, deviceTimeZone, eligible,
+                screeningCardSave, null);
+    }
+
+    /** An ordinary Submit supplies a clock for the local evidence captured at the end of this transaction. */
+    public void savePrEPVisit(Visit visit, boolean replacing, String previousSubmissionId, PrEPVisitWrite write,
+                             Date savedAt, TimeZone deviceTimeZone, BooleanSupplier eligible, boolean screeningCardSave,
+                             LongSupplier submitProofClock) {
         requireLocalPrEPVisit(visit);
+        if (submitProofClock != null && write != PrEPVisitWrite.SUBMIT) {
+            throw new IllegalArgumentException("PrEP Submit proof requires an ordinary Submit");
+        }
         if (screeningCardSave && write != PrEPVisitWrite.SAVE_DRAFT) {
             throw new IllegalArgumentException("Screening Card Save requires a PrEP draft");
         }
@@ -325,6 +337,9 @@ public class VisitRepository extends BaseRepository {
                 throw new IllegalStateException("The client is no longer eligible to record a PrEP visit");
             }
             database.execSQL(CREATE_PREP_VISIT_STATE_TABLE);
+            if (submitProofClock != null) {
+                PrEPSubmitProof.ensureSchema(database);
+            }
             PrEPVisitDay day = readPrEPVisitDay(database, visit.getBaseEntityId(), savedAt,
                     deviceTimeZone, true);
             long stateTime = savedAt.getTime();
@@ -362,11 +377,17 @@ public class VisitRepository extends BaseRepository {
 
             insertPrEPVisit(database, visit);
             ContentValues state = createPrEPState(visit, new Date(stateTime), write == PrEPVisitWrite.SUBMIT ? 1 : 0);
+            if (submitProofClock != null) {
+                state.put(PrEPSubmitProof.STATE_MARKER, visit.getFormSubmissionId());
+            }
             if (database.replaceOrThrow(PREP_VISIT_STATE, null, state) == -1) {
                 throw new IllegalStateException("Could not write PrEP visit state");
             }
             if (screeningCardSave) {
                 PrEPHepatitisSpecimens.saveScreening(database, visit, savedAt, deviceTimeZone);
+            }
+            if (submitProofClock != null) {
+                PrEPSubmitProof.capture(database, visit, savedAt.getTime(), stateTime, submitProofClock);
             }
             database.setTransactionSuccessful();
         } finally {

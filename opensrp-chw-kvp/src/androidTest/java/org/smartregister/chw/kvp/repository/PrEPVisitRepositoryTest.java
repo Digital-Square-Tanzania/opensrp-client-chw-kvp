@@ -1,5 +1,6 @@
 package org.smartregister.chw.kvp.repository;
 
+import android.database.Cursor;
 import android.database.SQLException;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -338,6 +339,99 @@ public class PrEPVisitRepositoryTest {
             assertEquals(DRAFT, read(BEFORE_MIDNIGHT).getStatus());
             assertEquals("draft", read(BEFORE_MIDNIGHT).getFormSubmissionId());
         }
+    }
+
+    @Test
+    public void prospectiveSubmitBindsCarriedDraftAndSurvivesProcessUntilIdenticalRewrite() throws Exception {
+        save(visit(VISIT_ID, "draft", CLIENT, BEFORE_MIDNIGHT), null, SAVE_DRAFT);
+        assertFalse(PrEPSubmitProof.hasStateMarker(database));
+
+        Visit submitted = kidneyVisit("final");
+        long capture = MIDNIGHT.getTime() + 20;
+        repository.savePrEPVisit(submitted, true, "draft", SUBMIT, MIDNIGHT, ZONE, () -> true, false, () -> capture);
+        assertEquals(BEFORE_MIDNIGHT.getTime(), proofLong("clinic_lock"));
+        assertEquals(capture, proofLong("captured_at"));
+        assertEquals(1, proofLong("valid"));
+        assertTrue(repository.processPrEPVisit(submitted, exact -> assertEquals("final", exact.getFormSubmissionId())));
+        assertEquals(1, proofLong("valid"));
+
+        database.execSQL("UPDATE visit_details SET details = details WHERE visit_key = 'kidney_disease'");
+        assertEquals(0, proofLong("valid"));
+        assertTrue(repository.getVisitByVisitId(VISIT_ID).getProcessed());
+    }
+
+    @Test
+    public void prospectiveReceiptFailureRollsBackReplacementAndCanRetry() {
+        save(visit(VISIT_ID, "draft", CLIENT, BEFORE_MIDNIGHT), null, SAVE_DRAFT);
+        PrEPSubmitProof.ensureSchema(database);
+        failInsert(PrEPSubmitProof.TABLE);
+        Visit submission = kidneyVisit("final");
+        try {
+            repository.savePrEPVisit(submission, true, "draft", SUBMIT, MIDNIGHT, ZONE,
+                    () -> true, false, () -> MIDNIGHT.getTime() + 20);
+            fail("A Submit without its proof was committed");
+        } catch (SQLException expected) {
+            assertEquals("draft", repository.getVisitByVisitId(VISIT_ID).getFormSubmissionId());
+            assertEquals(DRAFT, read(BEFORE_MIDNIGHT).getStatus());
+            assertEquals("visit_type", detailsRepository.getVisits(VISIT_ID).get(0).getVisitKey());
+            try (Cursor receipt = database.rawQuery("SELECT 1 FROM " + PrEPSubmitProof.TABLE, null)) {
+                assertFalse(receipt.moveToFirst());
+            }
+            assertFalse(database.inTransaction());
+        }
+        database.execSQL("DROP TRIGGER synthetic_failure");
+        repository.savePrEPVisit(submission, true, "draft", SUBMIT, MIDNIGHT, ZONE,
+                () -> true, false, () -> MIDNIGHT.getTime() + 20);
+        assertEquals(1, proofLong("valid"));
+    }
+
+    @Test
+    public void historyEditRetiresProofWithoutCreatingAnother() throws Exception {
+        Visit finalVisit = kidneyVisit("final");
+        repository.savePrEPVisit(finalVisit, false, null, SUBMIT, MIDNIGHT, ZONE,
+                () -> true, false, () -> MIDNIGHT.getTime() + 20);
+        assertTrue(repository.processPrEPVisit(finalVisit, exact -> { }));
+        Visit current = repository.getVisitByVisitId(VISIT_ID);
+        repository.replacePrEPHistoryVisit(current, kidneyVisit("history"), () -> { });
+        assertEquals(0, proofLong("valid"));
+        assertEquals("history", repository.getVisitByVisitId(VISIT_ID).getFormSubmissionId());
+    }
+
+    @Test
+    public void identicalDeleteAndReinsertRetiresProof() {
+        Visit submitted = kidneyVisit("final");
+        repository.savePrEPVisit(submitted, false, null, SUBMIT, MIDNIGHT, ZONE,
+                () -> true, false, () -> MIDNIGHT.getTime() + 20);
+        database.execSQL("CREATE TEMP TABLE original AS SELECT * FROM visit_details");
+        database.execSQL("DELETE FROM visit_details");
+        database.execSQL("INSERT INTO visit_details SELECT * FROM original");
+        assertEquals(0, proofLong("valid"));
+    }
+
+    private long proofLong(String column) {
+        try (Cursor proof = database.rawQuery("SELECT " + column + ", submission_id FROM "
+                + PrEPSubmitProof.TABLE, null)) {
+            assertTrue(proof.moveToFirst());
+            assertEquals("final", proof.getString(1));
+            long value = proof.getLong(0);
+            assertFalse(proof.moveToNext());
+            return value;
+        }
+    }
+
+    private static Visit kidneyVisit(String submission) {
+        Visit visit = visit(VISIT_ID, submission, CLIENT, MIDNIGHT);
+        VisitDetail detail = visit.getVisitDetails().get("visit_type").get(0);
+        String observation = "{\"formSubmissionField\":\"kidney_disease\",\"fieldCode\":\"kidney_disease\","
+                + "\"fieldType\":\"concept\",\"values\":[\"no_disease\"]}";
+        visit.setJson("{\"baseEntityId\":\"" + CLIENT + "\",\"eventType\":\"" + PrEP_FOLLOWUP_VISIT
+                + "\",\"formSubmissionId\":\"" + submission + "\",\"obs\":[" + observation + "]}");
+        visit.setPreProcessedJson(visit.getJson());
+        detail.setVisitKey("kidney_disease");
+        detail.setDetails("no_disease");
+        detail.setJsonDetails(observation);
+        visit.setVisitDetails(Collections.singletonMap("kidney_disease", Collections.singletonList(detail)));
+        return visit;
     }
 
     private void save(Visit visit, String previousSubmissionId, VisitRepository.PrEPVisitWrite write) {
