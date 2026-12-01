@@ -25,6 +25,10 @@ public class KvpLibrary {
         boolean isComplete(JSONArray observations);
     }
 
+    public interface BiomedicalCompletion {
+        boolean isComplete(Visit visit, String gender, JSONArray observations);
+    }
+
     private static KvpLibrary instance;
 
     private final Context context;
@@ -32,6 +36,7 @@ public class KvpLibrary {
     private final FamilyPlanningExemption familyPlanningExemption;
     private final CervicalScreeningExemption cervicalScreeningExemption;
     private final BehavioralCompletion behavioralCompletion;
+    private final BiomedicalCompletion biomedicalCompletion;
 
     private int applicationVersion;
     private int databaseVersion;
@@ -75,7 +80,7 @@ public class KvpLibrary {
     private KvpLibrary(Context contextArg, Repository repositoryArg, int applicationVersion, int databaseVersion,
                        FamilyPlanningExemption familyPlanningExemption,
                        CervicalScreeningExemption cervicalScreeningExemption,
-                       BehavioralCompletion behavioralCompletion) {
+                       BehavioralCompletion behavioralCompletion, BiomedicalCompletion biomedicalCompletion) {
         this.context = contextArg;
         this.repository = repositoryArg;
         this.applicationVersion = applicationVersion;
@@ -83,6 +88,7 @@ public class KvpLibrary {
         this.familyPlanningExemption = familyPlanningExemption;
         this.cervicalScreeningExemption = cervicalScreeningExemption;
         this.behavioralCompletion = behavioralCompletion;
+        this.biomedicalCompletion = biomedicalCompletion;
     }
 
     public static void init(Context context, Repository repository, int applicationVersion, int databaseVersion) {
@@ -105,14 +111,26 @@ public class KvpLibrary {
                             FamilyPlanningExemption familyPlanningExemption,
                             CervicalScreeningExemption cervicalScreeningExemption,
                             BehavioralCompletion behavioralCompletion) {
+        init(context, repository, applicationVersion, databaseVersion, familyPlanningExemption,
+                cervicalScreeningExemption, behavioralCompletion, null);
+    }
+
+    public static void init(Context context, Repository repository, int applicationVersion, int databaseVersion,
+                            FamilyPlanningExemption familyPlanningExemption,
+                            CervicalScreeningExemption cervicalScreeningExemption,
+                            BehavioralCompletion behavioralCompletion, BiomedicalCompletion biomedicalCompletion) {
         if (instance == null) {
             instance = new KvpLibrary(context, repository, applicationVersion, databaseVersion,
-                    familyPlanningExemption, cervicalScreeningExemption, behavioralCompletion);
+                    familyPlanningExemption, cervicalScreeningExemption, behavioralCompletion, biomedicalCompletion);
         }
     }
 
     public static BehavioralCompletion getBehavioralCompletion() {
         return instance == null ? null : instance.behavioralCompletion;
+    }
+
+    public static BiomedicalCompletion getBiomedicalCompletion() {
+        return instance == null ? null : instance.biomedicalCompletion;
     }
 
     public boolean isFamilyPlanningExempt(Visit visit, String gender) {

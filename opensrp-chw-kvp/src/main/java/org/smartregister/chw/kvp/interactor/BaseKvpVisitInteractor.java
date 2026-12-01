@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import androidx.annotation.VisibleForTesting;
 
@@ -209,10 +210,16 @@ public class BaseKvpVisitInteractor implements BaseKvpVisitContract.Interactor {
         String type = StringUtils.isBlank(parentEventType) ? getEncounterType() : getEncounterType();
 
         // persist to database
-        Visit visit = saveVisit(editMode, memberID, type, combinedJsons, parentEventType);
-        if (visit != null) {
-            saveVisitDetails(visit, payloadType, payloadDetails);
-            processExternalVisits(visit, externalVisits, memberID);
+        Visit visit;
+        if (editMode && Constants.EVENT_TYPE.PrEP_FOLLOWUP_VISIT.equals(type)
+                && StringUtils.isBlank(parentEventType) && externalVisits.isEmpty()) {
+            visit = savePrEPHistoryVisit(memberID, type, combinedJsons, payloadType, payloadDetails);
+        } else {
+            visit = saveVisit(editMode, memberID, type, combinedJsons, parentEventType);
+            if (visit != null) {
+                saveVisitDetails(visit, payloadType, payloadDetails);
+                processExternalVisits(visit, externalVisits, memberID);
+            }
         }
 
         if (KvpLibrary.isSubmitOnSave()) {
@@ -253,22 +260,8 @@ public class BaseKvpVisitInteractor implements BaseKvpVisitContract.Interactor {
                                         String parentEventType
     ) throws Exception {
 
-        AllSharedPreferences allSharedPreferences = KvpLibrary.getInstance().context().allSharedPreferences();
-
-        String derivedEncounterType = StringUtils.isBlank(parentEventType) ? encounterType : "";
-        Event baseEvent = KvpJsonFormUtils.processVisitJsonForm(allSharedPreferences, memberID, derivedEncounterType, jsonString, getTableName());
-
-        // only tag the first event with the date
-        if (StringUtils.isBlank(parentEventType)) {
-            prepareEvent(baseEvent);
-        } else {
-            prepareSubEvent(baseEvent);
-        }
-
+        Event baseEvent = prepareVisitEvent(memberID, encounterType, jsonString, parentEventType);
         if (baseEvent != null) {
-            baseEvent.setFormSubmissionId(KvpJsonFormUtils.generateRandomUUIDString());
-            KvpJsonFormUtils.tagEvent(allSharedPreferences, baseEvent);
-
             if (editMode && MarpVisitProcessing.isServiceType(encounterType)) {
                 SQLiteDatabase database = visitRepository().getWritableDatabase();
                 if (!database.inTransaction()) {
@@ -291,6 +284,38 @@ public class BaseKvpVisitInteractor implements BaseKvpVisitContract.Interactor {
         return null;
     }
 
+    private Visit savePrEPHistoryVisit(String memberId, String encounter, Map<String, String> forms,
+                                       String payloadType, String payloadDetails) throws Exception {
+        Visit previous = visitRepository().getLatestVisit(memberId, encounter);
+        if (previous == null) {
+            throw new IllegalStateException("The PrEP visit to edit is missing");
+        }
+        Event event = prepareVisitEvent(memberId, encounter, forms, "");
+        Visit visit = buildVisit(event, previous.getVisitId(), "");
+        forEachVisitDetail(visit, detail -> setVisitDetailPayload(detail, payloadType, payloadDetails));
+        visitRepository().replacePrEPHistoryVisit(previous, visit,
+                () -> queueProcessedVisitDeletion(previous, previous.getBaseEntityId()));
+        return visit;
+    }
+
+    protected Event prepareVisitEvent(String memberId, String encounterType, Map<String, String> forms,
+                                    String parentEventType) throws Exception {
+        AllSharedPreferences preferences = KvpLibrary.getInstance().context().allSharedPreferences();
+        boolean topLevel = StringUtils.isBlank(parentEventType);
+        Event event = KvpJsonFormUtils.processVisitJsonForm(preferences, memberId,
+                topLevel ? encounterType : "", forms, getTableName());
+        if (topLevel) {
+            prepareEvent(event);
+        } else {
+            prepareSubEvent(event);
+        }
+        if (event != null) {
+            event.setFormSubmissionId(KvpJsonFormUtils.generateRandomUUIDString());
+            KvpJsonFormUtils.tagEvent(preferences, event);
+        }
+        return event;
+    }
+
     private Visit persistVisit(Event baseEvent, boolean editMode, String memberID, String parentEventType)
             throws Exception {
         String visitID = editMode
@@ -301,10 +326,18 @@ public class BaseKvpVisitInteractor implements BaseKvpVisitContract.Interactor {
             deleteOldVisit(visitID);
         }
 
-        Visit visit = NCUtil.eventToVisit(baseEvent, visitID);
-        visit.setPreProcessedJson(new Gson().toJson(baseEvent));
-        visit.setParentVisitID(getParentVisitEventID(visit, parentEventType));
+        Visit visit = buildVisit(baseEvent, visitID, parentEventType);
         visitRepository().addVisit(visit);
+        return visit;
+    }
+
+    protected Visit buildVisit(Event event, String visitId, String parentEventType) throws Exception {
+        if (event == null) {
+            throw new IllegalArgumentException("The visit forms could not be converted to an event");
+        }
+        Visit visit = NCUtil.eventToVisit(event, visitId);
+        visit.setPreProcessedJson(new Gson().toJson(event));
+        visit.setParentVisitID(getParentVisitEventID(visit, parentEventType));
         return visit;
     }
 
@@ -331,15 +364,21 @@ public class BaseKvpVisitInteractor implements BaseKvpVisitContract.Interactor {
 
     protected void deleteProcessedVisit(String visitID, String baseEntityId) {
         // check if the event
-        AllSharedPreferences allSharedPreferences = KvpLibrary.getInstance().context().allSharedPreferences();
         Visit visit = visitRepository().getVisitByVisitId(visitID);
-        if (visit == null || !visit.getProcessed()) return;
+        if (visit != null && visit.getProcessed() && queueProcessedVisitDeletion(visit, baseEntityId)) {
+            KvpLibrary.getInstance().visitRepository().deleteVisit(visitID);
+        }
+    }
 
+    protected boolean queueProcessedVisitDeletion(Visit visit, String baseEntityId) {
         Event processedEvent = KvpDao.getEventByFormSubmissionId(visit.getFormSubmissionId());
-        if (processedEvent == null) return;
+        if (processedEvent == null) {
+            return false;
+        }
 
+        AllSharedPreferences allSharedPreferences = KvpLibrary.getInstance().context().allSharedPreferences();
         deleteSavedEvent(allSharedPreferences, baseEntityId, processedEvent.getEventId(), processedEvent.getFormSubmissionId(), "event");
-        KvpLibrary.getInstance().visitRepository().deleteVisit(visitID);
+        return true;
     }
 
     protected void deleteSavedEvent(AllSharedPreferences allSharedPreferences, String baseEntityId, String eventId, String formSubmissionId, String type) {
@@ -364,14 +403,24 @@ public class BaseKvpVisitInteractor implements BaseKvpVisitContract.Interactor {
     }
 
     protected void saveVisitDetails(Visit visit, String payloadType, String payloadDetails) {
+        forEachVisitDetail(visit, detail -> {
+            setVisitDetailPayload(detail, payloadType, payloadDetails);
+            KvpLibrary.getInstance().visitDetailsRepository().addVisitDetails(detail);
+        });
+    }
+
+    private void setVisitDetailPayload(VisitDetail detail, String payloadType, String payloadDetails) {
+        detail.setPreProcessedJson(payloadDetails);
+        detail.setPreProcessedType(payloadType);
+    }
+
+    private void forEachVisitDetail(Visit visit, Consumer<VisitDetail> action) {
         if (visit.getVisitDetails() == null) return;
 
         for (Map.Entry<String, List<VisitDetail>> entry : visit.getVisitDetails().entrySet()) {
             if (entry.getValue() != null) {
                 for (VisitDetail d : entry.getValue()) {
-                    d.setPreProcessedJson(payloadDetails);
-                    d.setPreProcessedType(payloadType);
-                    KvpLibrary.getInstance().visitDetailsRepository().addVisitDetails(d);
+                    action.accept(d);
                 }
             }
         }

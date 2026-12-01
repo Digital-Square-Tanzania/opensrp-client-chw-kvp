@@ -16,11 +16,14 @@ import org.smartregister.chw.kvp.domain.Visit;
 import org.smartregister.chw.kvp.repository.VisitRepository;
 import org.smartregister.clientandeventmodel.Event;
 import org.smartregister.clientandeventmodel.Obs;
+import org.smartregister.domain.Client;
+import org.smartregister.domain.db.EventClient;
 import org.smartregister.repository.BaseRepository;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
@@ -238,6 +241,104 @@ public class MarpVisitProcessingTest {
         MarpVisitProcessing.recordProjectionAttempt(repository, card);
         assertEquals(STALE_OR_INVALID, MarpVisitProcessing.getLocalOutcome(repository, card));
         assertEquals(NOT_ENQUEUED, MarpVisitProcessing.getLocalOutcome(repository, replacement));
+    }
+
+    @Test
+    public void retryProjectsOnlyExactFailedPrimaryAndKeepsExistingCompanions() throws Exception {
+        Visit card = saveCard(KVP_BIO_MEDICAL_SERVICE_VISIT, SUBMISSION, new Date(), true);
+        Object processor = new Object();
+        assertTrue(enqueue(card));
+        MarpVisitProcessing.retryFailedProjection(repository, processor, card,
+                ignored -> { throw new AssertionError("In-flight projection was selected"); }, ignored -> fail());
+        MarpVisitProcessing.recordProjectionAttempt(repository, card);
+        EventClient exact = primary(card);
+        MarpVisitProcessing.retryFailedProjection(repository, processor, card,
+                ignored -> Collections.emptyList(), ignored -> fail("Missing event was projected"));
+        MarpVisitProcessing.retryFailedProjection(repository, processor, card,
+                ignored -> Arrays.asList(exact, exact), ignored -> fail("Ambiguous event was projected"));
+        MarpVisitProcessing.retryFailedProjection(repository, processor, card,
+                ignored -> Collections.singletonList(new EventClient(exact.getEvent(), new Client("wrong-client"))),
+                ignored -> fail("Wrong client was projected"));
+        Visit wrongDay = repository.getVisitByVisitId(VISIT);
+        wrongDay.setDate(daysAgo(1));
+        MarpVisitProcessing.retryFailedProjection(repository, processor, wrongDay,
+                ignored -> { throw new AssertionError("Wrong day was selected"); }, ignored -> fail());
+        assertEquals(PROJECTION_FAILED, MarpVisitProcessing.getLocalOutcome(repository, card));
+
+        try {
+            MarpVisitProcessing.retryFailedProjection(repository, processor, card,
+                    ignored -> Collections.singletonList(exact), event -> {
+                        projectBiomedical(event);
+                        throw new IllegalStateException("Synthetic failed projection");
+                    });
+            fail("The projection failure was swallowed");
+        } catch (IllegalStateException expected) {
+            assertEquals("Synthetic failed projection", expected.getMessage());
+        }
+        assertEquals(PROJECTION_FAILED, MarpVisitProcessing.getLocalOutcome(repository, card));
+        assertEquals(0, biomedicalProjectionCount());
+
+        MarpVisitProcessing.retryFailedProjection(repository, processor, card, submission -> {
+            assertEquals(SUBMISSION, submission);
+            return Collections.singletonList(exact);
+        }, this::projectBiomedical);
+        assertEquals(LOCAL_SUCCESS, MarpVisitProcessing.getLocalOutcome(repository, card));
+        MarpVisitProcessing.retryFailedProjection(repository, processor, card,
+                ignored -> { throw new AssertionError("Successful projection was selected"); }, ignored -> fail());
+        assertEquals(4, eventCount());
+        assertEquals(1, biomedicalProjectionCount());
+        assertEquals("", repository.getVisitByVisitId(VISIT).getPreProcessedJson());
+        assertTrue(repository.getVisitByVisitId(VISIT).getProcessed());
+    }
+
+    @Test
+    public void scheduledProjectionWinningProcessorLockMakesWaitingManualRetryIneligible() throws Exception {
+        Visit card = saveCard(KVP_BIO_MEDICAL_SERVICE_VISIT, SUBMISSION, new Date(), false);
+        Object processor = new Object();
+        assertTrue(enqueue(card));
+        MarpVisitProcessing.recordProjectionAttempt(repository, card);
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        CountDownLatch manualStarted = new CountDownLatch(1);
+        try {
+            Future<?> manual;
+            synchronized (processor) {
+                manual = worker.submit(() -> {
+                    manualStarted.countDown();
+                    MarpVisitProcessing.retryFailedProjection(repository, processor, card,
+                            ignored -> { throw new AssertionError("Scheduled success was replayed"); }, ignored -> fail());
+                    return null;
+                });
+                assertTrue(manualStarted.await(5, TimeUnit.SECONDS));
+                projectBiomedical(primary(card));
+            }
+            manual.get(5, TimeUnit.SECONDS);
+            assertEquals(LOCAL_SUCCESS, MarpVisitProcessing.getLocalOutcome(repository, card));
+            assertEquals(1, eventCount());
+            assertEquals(1, biomedicalProjectionCount());
+        } finally {
+            worker.shutdownNow();
+            assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    private EventClient primary(Visit card) {
+        org.smartregister.domain.Event event = new org.smartregister.domain.Event();
+        event.setBaseEntityId(card.getBaseEntityId());
+        event.setEventType(card.getVisitType());
+        event.setFormSubmissionId(card.getFormSubmissionId());
+        return new EventClient(event, new Client(card.getBaseEntityId()));
+    }
+
+    private void projectBiomedical(EventClient primary) {
+        database.execSQL("INSERT INTO ec_kvp_bio_medical_services VALUES (?, ?)",
+                new Object[]{primary.getEvent().getFormSubmissionId(), primary.getEvent().getBaseEntityId()});
+    }
+
+    private int biomedicalProjectionCount() {
+        try (Cursor cursor = database.rawQuery("SELECT count(*) FROM ec_kvp_bio_medical_services", new String[0])) {
+            cursor.moveToFirst();
+            return cursor.getInt(0);
+        }
     }
 
     private void assertMissingWriteKeepsStaging(Visit card, String missingSubmission) throws Exception {
