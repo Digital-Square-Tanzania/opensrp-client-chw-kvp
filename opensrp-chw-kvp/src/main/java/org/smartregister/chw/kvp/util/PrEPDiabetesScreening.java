@@ -32,6 +32,7 @@ public final class PrEPDiabetesScreening {
     public static final String SCREENED_GLUCOSE = "diabetes_glucose_screened";
     public static final String KNOWN_GLUCOSE = "diabetes_glucose_known";
     public static final String TREATMENT = "diabetes_treatment";
+    public static final String HIDDEN_TREATMENT_EVIDENCE = "kituoniPrepDiabetesTreatmentHiddenV1";
 
     private static final String LEGACY = "diabetes";
     private static final String SUPERSEDED = "kituoniPrepSupersededSubmissions";
@@ -85,6 +86,18 @@ public final class PrEPDiabetesScreening {
     public static Boolean screenedContext(String glucose) {
         return glucose != null && DECIMAL.matcher(glucose).matches()
                 ? new BigDecimal(glucose).compareTo(THRESHOLD) > 0 : null;
+    }
+
+    /** Binds the separate visibility evidence to the recorded branch and its exact active reading. */
+    public static String hiddenTreatmentEvidence(String status, String screened, String known) {
+        if ("screened".equals(status) && known == null && Boolean.TRUE.equals(screenedContext(screened))) {
+            return status + "|" + screened;
+        }
+        if ("already_has_diabetes".equals(status) && screened == null
+                && (known == null || screenedContext(known) != null)) {
+            return status + "|" + StringUtils.defaultString(known);
+        }
+        return null;
     }
 
     public static boolean hasDedicatedEvidence(Visit visit) {
@@ -167,7 +180,7 @@ public final class PrEPDiabetesScreening {
                     observations.put(field, saved.getAsJsonArray("obs").get(i).getAsJsonObject());
                 }
             }
-            Assessment assessment = assess(answers);
+            Assessment assessment = assess(answers, routing.opt(HIDDEN_TREATMENT_EVIDENCE));
             if (assessment == null) {
                 return null;
             }
@@ -219,12 +232,20 @@ public final class PrEPDiabetesScreening {
         return true;
     }
 
-    private static Assessment assess(Map<String, String> answers) {
+    private static Assessment assess(Map<String, String> answers, Object hiddenTreatment) {
         String status = answers.get(STATUS);
         String screened = answers.get(SCREENED_GLUCOSE);
         String known = answers.get(KNOWN_GLUCOSE);
         String treatment = answers.get(TREATMENT);
         String legacy = answers.get(LEGACY);
+        boolean treatmentAccountedFor = TREATMENTS.contains(treatment);
+        if (hiddenTreatment != null) {
+            String expected = hiddenTreatmentEvidence(status, screened, known);
+            if (treatment != null || expected == null || !expected.equals(hiddenTreatment)) {
+                return null;
+            }
+            treatmentAccountedFor = true;
+        }
         if ("not_screened".equals(status)) {
             // A resumed legacy draft can explicitly record Not Screened. Retain and verify the
             // original coded observation, without interpreting it as today's diabetes assessment.
@@ -237,11 +258,11 @@ public final class PrEPDiabetesScreening {
         }
         if ("screened".equals(status) && known == null) {
             Boolean positive = screenedContext(screened);
-            if (positive != null && (positive ? TREATMENTS.contains(treatment) : treatment == null)) {
+            if (positive != null && (positive ? treatmentAccountedFor : treatment == null)) {
                 return new Assessment(status, screened, treatment, positive);
             }
         }
-        if ("already_has_diabetes".equals(status) && screened == null && TREATMENTS.contains(treatment)
+        if ("already_has_diabetes".equals(status) && screened == null && treatmentAccountedFor
                 && (known == null || screenedContext(known) != null)) {
             return new Assessment(status, known, treatment, true);
         }
