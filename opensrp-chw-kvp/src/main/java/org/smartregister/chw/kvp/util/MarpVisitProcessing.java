@@ -16,12 +16,15 @@ import org.smartregister.chw.kvp.domain.Visit;
 import org.smartregister.chw.kvp.repository.VisitRepository;
 import org.smartregister.clientandeventmodel.Event;
 import org.smartregister.clientandeventmodel.Obs;
+import org.smartregister.domain.db.EventClient;
 import org.smartregister.repository.BaseRepository;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Function;
 
 import timber.log.Timber;
 
@@ -52,6 +55,10 @@ public final class MarpVisitProcessing {
 
     interface EventWriter {
         void add(Event event) throws Exception;
+    }
+
+    public interface PrimaryProjector {
+        void project(EventClient primary) throws Exception;
     }
 
     private MarpVisitProcessing() {
@@ -115,12 +122,12 @@ public final class MarpVisitProcessing {
         return current != null && isServiceType(current.getVisitType())
                 && StringUtils.isNotBlank(snapshot.getFormSubmissionId())
                 && StringUtils.isNotBlank(current.getBaseEntityId())
-                && current.getVisitId().equals(snapshot.getVisitId())
+                && snapshot.getVisitId().equals(current.getVisitId())
                 && current.getFormSubmissionId() != null
                 && current.getFormSubmissionId().equals(snapshot.getFormSubmissionId())
                 && current.getBaseEntityId().equals(snapshot.getBaseEntityId())
                 && current.getVisitType().equals(snapshot.getVisitType())
-                && current.getDate().equals(snapshot.getDate());
+                && current.getDate() != null && current.getDate().equals(snapshot.getDate());
     }
 
     private static boolean matches(Visit visit, Event event) {
@@ -306,6 +313,52 @@ public final class MarpVisitProcessing {
                         + " AND e.eventType = v.visit_type WHERE e.syncStatus = ? AND v.processed = 1"
                         + " AND v.visit_type IN (?, ?, ?, ?) LIMIT 1",
                 BaseRepository.TYPE_Unprocessed, SERVICE_TYPES[0], SERVICE_TYPES[1], SERVICE_TYPES[2], SERVICE_TYPES[3]);
+    }
+
+    /** Retry only the existing primary of an exact current MARP card with a failed projection receipt. */
+    public static void retryFailedProjection(Visit snapshot, PrimaryProjector projector) throws Exception {
+        retryFailedProjection(KvpLibrary.getInstance().visitRepository(), NCUtil.getClientProcessorForJava(),
+                snapshot, submissionId -> NCUtil.getSyncHelper().getEvents(Collections.singletonList(submissionId)),
+                projector);
+    }
+
+    static void retryFailedProjection(VisitRepository repository, Object processor, Visit snapshot,
+                                      Function<String, List<EventClient>> findEvents, PrimaryProjector projector)
+            throws Exception {
+        if (snapshot == null || StringUtils.isBlank(snapshot.getVisitId())
+                || !isServiceType(snapshot.getVisitType())) {
+            return;
+        }
+        // Scheduled processing takes this same monitor before reading its queue.
+        synchronized (processor) {
+            SQLiteDatabase database = repository.getWritableDatabase();
+            database.beginTransactionNonExclusive();
+            try {
+                Visit latest = repository.getLatestVisit(snapshot.getBaseEntityId(), snapshot.getVisitType(), database);
+                if (!sameSubmission(snapshot, latest) || getLocalOutcome(repository, snapshot) != Outcome.PROJECTION_FAILED) {
+                    return;
+                }
+                List<EventClient> events = findEvents.apply(snapshot.getFormSubmissionId());
+                if (events.size() != 1) {
+                    return;
+                }
+                EventClient primary = events.get(0);
+                org.smartregister.domain.Event event = primary.getEvent();
+                if (event == null || primary.getClient() == null
+                        || !snapshot.getBaseEntityId().equals(primary.getClient().getBaseEntityId())
+                        || !snapshot.getBaseEntityId().equals(event.getBaseEntityId())
+                        || !snapshot.getVisitType().equals(event.getEventType())
+                        || !snapshot.getFormSubmissionId().equals(event.getFormSubmissionId())) {
+                    return;
+                }
+                projector.project(primary);
+                if (getLocalOutcome(repository, snapshot) == Outcome.LOCAL_SUCCESS) {
+                    database.setTransactionSuccessful();
+                }
+            } finally {
+                database.endTransaction();
+            }
+        }
     }
 
     /** Invoked after the CHW processor returns from attempting this exact primary event. */

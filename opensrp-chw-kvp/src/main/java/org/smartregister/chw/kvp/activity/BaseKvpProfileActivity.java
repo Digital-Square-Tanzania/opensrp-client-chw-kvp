@@ -30,6 +30,7 @@ import org.smartregister.chw.kvp.domain.Visit;
 import org.smartregister.chw.kvp.interactor.BaseKvpProfileInteractor;
 import org.smartregister.chw.kvp.listener.OnClickFloatingMenu;
 import org.smartregister.chw.kvp.presenter.BaseKvpProfilePresenter;
+import org.smartregister.chw.kvp.repository.VisitRepository;
 import org.smartregister.chw.kvp.util.Constants;
 import org.smartregister.chw.kvp.util.KvpUtil;
 import org.smartregister.chw.kvp.util.KvpVisitsUtil;
@@ -250,8 +251,10 @@ public class BaseKvpProfileActivity extends BaseProfileActivity implements KvpPr
                Timber.e(e);
             }
 
-            Visit lastPrepVisit = KvpLibrary.getInstance().visitRepository().getLatestVisit(memberObject.getBaseEntityId(), Constants.EVENT_TYPE.PrEP_FOLLOWUP_VISIT);
-            if (lastPrepVisit != null && !lastPrepVisit.getProcessed() && PrEPVisitsUtil.getPrEPVisitStatus(lastPrepVisit).equalsIgnoreCase(PrEPVisitsUtil.Complete)) {
+            VisitRepository repository = KvpLibrary.getInstance().visitRepository();
+            Visit lastPrepVisit = repository.getLatestPrEPVisitOutsideDrafts(memberObject.getBaseEntityId());
+            if (lastPrepVisit != null && !lastPrepVisit.getProcessed()
+                    && PrEPVisitsUtil.Complete.equalsIgnoreCase(PrEPVisitsUtil.getPrEPVisitStatus(lastPrepVisit, repository))) {
                 manualProcessVisit.setVisibility(View.VISIBLE);
                 manualProcessVisit.setOnClickListener(view -> {
                     try {

@@ -59,7 +59,7 @@ public class VisitDetailsRepository extends BaseRepository {
         database.execSQL(VISIT_ID_INDEX);
     }
 
-    private ContentValues createValues(VisitDetail visitDetail) {
+    private static ContentValues createValues(VisitDetail visitDetail) {
         ContentValues values = new ContentValues();
         values.put(VISIT_DETAILS_ID, visitDetail.getVisitDetailsId());
         values.put(VISIT_ID, visitDetail.getVisitId());
@@ -86,6 +86,12 @@ public class VisitDetailsRepository extends BaseRepository {
         }
         // Handle updated home visit details
         database.insert(VISIT_DETAILS_TABLE, null, createValues(visitDetail));
+    }
+
+    static void insertVisitDetailOrThrow(SQLiteDatabase database, VisitDetail detail) {
+        if (database.insertOrThrow(VISIT_DETAILS_TABLE, null, createValues(detail)) == -1) {
+            throw new IllegalStateException("Could not write the PrEP visit detail");
+        }
     }
 
     public void completeProcessing(String visitDetailsID) {
@@ -116,39 +122,51 @@ public class VisitDetailsRepository extends BaseRepository {
         return visitDetails;
     }
 
+    public List<VisitDetail> getPrEPVisitDetails(String visitId) {
+        try (Cursor cursor = getReadableDatabase().query(VISIT_DETAILS_TABLE, VISIT_DETAILS_COLUMNS,
+                VISIT_ID + " = ?", new String[]{visitId}, null, null, null, null)) {
+            List<VisitDetail> details = new ArrayList<>();
+            readVisitDetails(cursor, details);
+            return details;
+        }
+    }
+
     public List<VisitDetail> readVisitDetails(Cursor cursor) {
-        List<VisitDetail> visitDetailList = new ArrayList<>();
-
+        List<VisitDetail> details = new ArrayList<>();
         try {
-
-            if (cursor != null && cursor.getCount() > 0 && cursor.moveToFirst()) {
-                while (!cursor.isAfterLast()) {
-
-                    VisitDetail visitDetail = new VisitDetail();
-                    visitDetail.setVisitId(cursor.getString(cursor.getColumnIndex(VISIT_ID)));
-                    visitDetail.setVisitDetailsId(cursor.getString(cursor.getColumnIndex(VISIT_DETAILS_ID)));
-                    visitDetail.setVisitKey(cursor.getString(cursor.getColumnIndex(VISIT_KEY)));
-                    visitDetail.setParentCode(cursor.getString(cursor.getColumnIndex(PARENT_CODE)));
-                    visitDetail.setJsonDetails(cursor.getString(cursor.getColumnIndex(JSON_DETAILS)));
-                    visitDetail.setPreProcessedJson(cursor.getString(cursor.getColumnIndex(PRE_PROCESSED_JSON)));
-                    visitDetail.setPreProcessedType(cursor.getString(cursor.getColumnIndex(PRE_PROCESSED_TYPE)));
-                    visitDetail.setDetails(cursor.getString(cursor.getColumnIndex(DETAILS)));
-                    visitDetail.setHumanReadable(cursor.getString(cursor.getColumnIndex(HUMAN_READABLE)));
-                    visitDetail.setProcessed(cursor.getInt(cursor.getColumnIndex(PROCESSED)) == 1);
-                    visitDetail.setCreatedAt(new Date(Long.parseLong(cursor.getString(cursor.getColumnIndex(CREATED_AT)))));
-                    visitDetail.setUpdatedAt(new Date(Long.parseLong(cursor.getString(cursor.getColumnIndex(UPDATED_AT)))));
-
-                    visitDetailList.add(visitDetail);
-                    cursor.moveToNext();
-                }
-            }
+            readVisitDetails(cursor, details);
         } catch (Exception e) {
             Timber.e(e);
         } finally {
-            if (cursor != null)
+            if (cursor != null) {
                 cursor.close();
+            }
         }
-        return visitDetailList;
+        return details;
+    }
+
+    private void readVisitDetails(Cursor cursor, List<VisitDetail> visitDetailList) {
+        if (cursor != null && cursor.getCount() > 0 && cursor.moveToFirst()) {
+            while (!cursor.isAfterLast()) {
+
+                VisitDetail visitDetail = new VisitDetail();
+                visitDetail.setVisitId(cursor.getString(cursor.getColumnIndex(VISIT_ID)));
+                visitDetail.setVisitDetailsId(cursor.getString(cursor.getColumnIndex(VISIT_DETAILS_ID)));
+                visitDetail.setVisitKey(cursor.getString(cursor.getColumnIndex(VISIT_KEY)));
+                visitDetail.setParentCode(cursor.getString(cursor.getColumnIndex(PARENT_CODE)));
+                visitDetail.setJsonDetails(cursor.getString(cursor.getColumnIndex(JSON_DETAILS)));
+                visitDetail.setPreProcessedJson(cursor.getString(cursor.getColumnIndex(PRE_PROCESSED_JSON)));
+                visitDetail.setPreProcessedType(cursor.getString(cursor.getColumnIndex(PRE_PROCESSED_TYPE)));
+                visitDetail.setDetails(cursor.getString(cursor.getColumnIndex(DETAILS)));
+                visitDetail.setHumanReadable(cursor.getString(cursor.getColumnIndex(HUMAN_READABLE)));
+                visitDetail.setProcessed(cursor.getInt(cursor.getColumnIndex(PROCESSED)) == 1);
+                visitDetail.setCreatedAt(new Date(Long.parseLong(cursor.getString(cursor.getColumnIndex(CREATED_AT)))));
+                visitDetail.setUpdatedAt(new Date(Long.parseLong(cursor.getString(cursor.getColumnIndex(UPDATED_AT)))));
+
+                visitDetailList.add(visitDetail);
+                cursor.moveToNext();
+            }
+        }
     }
 
     public void deleteVisitDetails(String visitID) {

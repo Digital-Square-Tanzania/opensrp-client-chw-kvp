@@ -6,6 +6,16 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## Unreleased
 
+- Verify the saved decision to hide the PrEP Screening diabetes treatment question during draft and submitted readback (UCSW-452). Version `2.0.9-KITUONI-UCSW-452-SNAPSHOT`.
+
+- Allow Facility to supply Biomedical completion rules for both manual and scheduled processing. Keep existing rules for consumers without a policy (UCSW-407). Version `2.0.9-KITUONI-UCSW-407-BIOMEDICAL-SNAPSHOT`.
+
+- Keep a new PrEP lock within the visit timestamps and verify the exact saved service instant for existing drafts with the earlier first-save timestamp (UCSW-401). Version `2.0.8-KITUONI-UCSW-401-DIABETES-TIMESTAMPS-SNAPSHOT`.
+
+- Read and retain the exact PrEP draft across clinic days and check draft completion before Submit (UCSW-401). Version `2.0.8-KITUONI-UCSW-401-PROFILE-SNAPSHOT`.
+
+- Prepare exact creatinine companion processing for the Kituoni PrEP combined delivery (UCSW-366). Version `2.0.8-KITUONI-UCSW-366-COMBINED-SNAPSHOT`.
+
 ### Fixed
 
 - Serialize manual and scheduled MARP processing by visit and submission, preserve staging on a failed event write, assign stable Biomedical follow-up IDs and expose exact local service projection evidence. Set the Kituoni library version to `2.0.5-KITUONI-UCSW-200-VISIT-23-SNAPSHOT` and version code to 20 (UCSW-200).
